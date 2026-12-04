@@ -1,0 +1,13 @@
+# Einstellungen fuer den Clipper
+topic: "GTA 6"              # Thema, hilft der KI bei der Highlight-Auswahl
+clips_per_video: 3          # wie viele Clips pro Video
+min_clip_seconds: 20
+max_clip_seconds: 60
+latest_per_source: 2        # bei Kanaelen: die neuesten N Videos pruefen
+max_video_minutes: 90       # laengere Videos (z. B. Streams) ueberspringen
+whisper_model: small        # tiny / base / small / medium (groesser = genauer, langsamer)
+language: null              # null = automatisch erkennen, sonst z. B. "de" oder "en"
+layout: blur                # blur = ganzes Bild + unscharfer Hintergrund, crop = Mitte ausschneiden
+caption_words: 3            # Woerter pro Untertitel-Einblendung
+caption_font_size: 72
+claude_model: claude-opus-5-5

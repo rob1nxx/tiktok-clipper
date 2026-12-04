@@ -1,0 +1,34 @@
+# TikTok-Clipper
+
+Macht aus YouTube-Videos automatisch TikTok-Highlights im Hochformat (9:16) mit Untertiteln, gedacht für GTA-6-Content.
+
+**Ablauf pro Video:** yt-dlp lädt das Video, faster-whisper erstellt ein Transkript mit Wort-Zeitstempeln, Claude sucht die stärksten Momente aus und ffmpeg schneidet sie auf 9:16 mit eingebrannten Untertiteln im TikTok-Stil (Wort-für-Wort-Hervorhebung und Hook-Text am Anfang).
+
+> ⚠️ Nutze nur Videos, für die du die Rechte oder eine Erlaubnis hast (eigene Videos, Creator mit Clipping-Erlaubnis). Sonst drohen Copyright-Strikes auf TikTok und YouTube.
+
+## Einrichtung auf GitHub
+
+1. **Quellen eintragen:** In `sources.txt` eine URL pro Zeile, also Kanäle (`https://www.youtube.com/@name`), Playlists oder einzelne Videos.
+2. **Claude-API-Key hinterlegen (empfohlen):** Unter *Settings → Secrets and variables → Actions → New repository secret* ein Secret `ANTHROPIC_API_KEY` anlegen (Key aus der [Claude Console](https://platform.claude.com)). Ohne Key nimmt der Clipper eine einfache Heuristik (Stellen mit viel Sprache und Ausrufen), die deutlich schlechter ist.
+3. **YouTube-Cookies (falls nötig):** YouTube blockiert Downloads aus Rechenzentren oft mit „Sign in to confirm you're not a bot“. Dann mit einer Browser-Erweiterung wie „Get cookies.txt LOCALLY“ die Cookies von youtube.com exportieren (am besten mit einem Zweit-Account) und den Dateiinhalt als Secret `YT_COOKIES` speichern.
+4. **Starten:** Der Workflow läuft täglich um 7 Uhr. Manuell geht es unter *Actions → TikTok-Clips erstellen → Run workflow*, optional mit einer einzelnen URL.
+5. **Clips holen:** Im fertigen Lauf unten unter *Artifacts* die ZIP-Datei `tiktok-clips-…` herunterladen. Darin liegt pro Video ein Ordner mit den MP4s und einer `clips.json` mit Titelvorschlägen und Hashtags. Den Upload auf TikTok machst du selbst.
+
+Bereits verarbeitete Videos merkt sich der Workflow in `processed.txt`, damit nichts doppelt geclippt wird.
+
+## Einstellungen
+
+Alles in `config.yaml`: Anzahl und Länge der Clips, Whisper-Modell, Sprache, Layout (`blur` = ganzes Bild mit unscharfem Hintergrund, gut für Gameplay; `crop` = Bildmitte ausschneiden, gut für Facecam-Videos), Untertitel-Größe.
+
+## Lokal ausführen
+
+Voraussetzungen: Python 3.10+, ffmpeg.
+
+```bash
+pip install -r requirements.txt
+ant auth login            # oder: export ANTHROPIC_API_KEY=...
+python clipper.py "https://www.youtube.com/watch?v=..."
+python clipper.py --sources sources.txt
+```
+
+Die Clips landen in `output/`.
