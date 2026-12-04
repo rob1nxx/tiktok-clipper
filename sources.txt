@@ -1,3 +1,4 @@
 # Eine URL pro Zeile: Videos, Kanaele (https://www.youtube.com/@name) oder Playlists.
 # Nur Videos, fuer die du die Rechte oder eine Erlaubnis zum Clippen hast!
 # https://www.youtube.com/@DeinKanal
+https://www.youtube.com/@LiveSpeedy
