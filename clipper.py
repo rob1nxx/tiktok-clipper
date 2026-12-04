@@ -61,6 +61,15 @@ def ytdlp() -> list[str]:
     return cmd
 
 
+def capture(cmd: list[str]) -> str:
+    """Befehl ausfuehren und Ausgabe zurueckgeben; bei Fehler die echte Fehlermeldung zeigen."""
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode != 0:
+        err = [l for l in res.stderr.splitlines() if "ERROR" in l] or res.stderr.splitlines()[-3:]
+        raise RuntimeError(" | ".join(err) or f"{cmd[0]} fehlgeschlagen")
+    return res.stdout
+
+
 def run(cmd: list[str]) -> None:
     print("+", " ".join(cmd[:6]), "..." if len(cmd) > 6 else "", flush=True)
     subprocess.run(cmd, check=True)
@@ -78,18 +87,16 @@ def expand_sources(sources: list[str], latest: int) -> list[str]:
         target = src.rstrip("/")
         if "/@" in target and not target.endswith(("/videos", "/streams")):
             target += "/videos"
-        out = subprocess.run(
-            [*ytdlp(), "--flat-playlist", "--playlist-end", str(latest), "--print", "url", target],
-            check=True, capture_output=True, text=True,
-        ).stdout
+        out = capture([*ytdlp(), "--flat-playlist", "--playlist-end", str(latest), "--print", "url", target])
         urls += [u.strip() for u in out.splitlines() if u.strip()]
     return urls
 
 
 def video_id(url: str) -> str:
-    out = subprocess.run([*ytdlp(), "--print", "id", "--skip-download", url],
-                         check=True, capture_output=True, text=True).stdout
-    return out.strip().splitlines()[-1]
+    m = re.search(r"(?:v=|youtu\.be/|/shorts/)([\w-]{11})", url)
+    if m:  # ID direkt aus der URL, spart eine YouTube-Anfrage
+        return m.group(1)
+    return capture([*ytdlp(), "--print", "id", "--skip-download", url]).strip().splitlines()[-1]
 
 
 def download(url: str, vid: str, work: Path, max_minutes: int) -> tuple[Path, dict]:

@@ -9,7 +9,7 @@ Macht aus YouTube-Videos automatisch TikTok-Highlights im Hochformat (9:16) mit 
 ## Einrichtung auf GitHub
 
 1. **Quellen eintragen:** In `sources.txt` eine URL pro Zeile, also Kanäle (`https://www.youtube.com/@name`), Playlists oder einzelne Videos.
-2. **Claude-API-Key hinterlegen (empfohlen):** Unter *Settings → Secrets and variables → Actions → New repository secret* ein Secret `ANTHROPIC_API_KEY` anlegen (Key aus der [Claude Console](https://platform.claude.com)). Ohne Key nimmt der Clipper eine einfache Heuristik (Stellen mit viel Sprache und Ausrufen), die deutlich schlechter ist.
+2. **Claude-API-Key hinterlegen (optional):** Unter *Settings → Secrets and variables → Actions → New repository secret* ein Secret `ANTHROPIC_API_KEY` anlegen (Key aus der [Claude Console](https://platform.claude.com)). Ohne Key nimmt der Clipper eine einfache Heuristik (Stellen mit viel Sprache und Ausrufen), die deutlich schlechter ist.
 3. **YouTube-Cookies (falls nötig):** YouTube blockiert Downloads aus Rechenzentren oft mit „Sign in to confirm you're not a bot“. Dann mit einer Browser-Erweiterung wie „Get cookies.txt LOCALLY“ die Cookies von youtube.com exportieren (am besten mit einem Zweit-Account) und den Dateiinhalt als Secret `YT_COOKIES` speichern.
 4. **Starten:** Der Workflow läuft täglich um 7 Uhr. Manuell geht es unter *Actions → TikTok-Clips erstellen → Run workflow*, optional mit einer einzelnen URL.
 5. **Clips holen:** Im fertigen Lauf unten unter *Artifacts* die ZIP-Datei `tiktok-clips-…` herunterladen. Darin liegt pro Video ein Ordner mit den MP4s und einer `clips.json` mit Titelvorschlägen und Hashtags. Den Upload auf TikTok machst du selbst.

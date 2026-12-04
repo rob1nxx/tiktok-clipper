@@ -24,6 +24,12 @@ jobs:
   clip:
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    services:
+      # erzeugt YouTube-"PO-Tokens", damit Downloads aus der Cloud seltener blockiert werden
+      pot-provider:
+        image: brainicism/bgutil-ytdlp-pot-provider
+        ports:
+          - 4416:4416
     steps:
       - uses: actions/checkout@v4
 
@@ -31,6 +37,11 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+
+      - name: Deno installieren (braucht yt-dlp fuer YouTube)
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
 
       - name: ffmpeg und Schrift installieren
         run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core
