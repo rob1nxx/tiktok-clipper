@@ -1,8 +1,9 @@
 name: TikTok-Clips erstellen
 
 on:
-  schedule:
-    - cron: "0 6 * * *"   # taeglich 07:00 Uhr (MEZ)
+  # Zeitplan aus: YouTube blockiert GitHub-Server ohne Cookies. Laeuft stattdessen lokal per Aufgabenplanung.
+  # schedule:
+  #   - cron: "0 6 * * *"   # taeglich 07:00 Uhr (MEZ)
   workflow_dispatch:
     inputs:
       url:
