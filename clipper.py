@@ -29,6 +29,11 @@ ROOT = Path(__file__).resolve().parent
 
 # --------------------------------------------------------------------------- config
 
+def default_font() -> str:
+    """Schrift, die auf dem jeweiligen System sicher installiert ist."""
+    return "DejaVu Sans" if sys.platform.startswith("linux") else "Arial"
+
+
 def load_config(path: Path) -> dict:
     defaults = {
         "clips_per_video": 3,
@@ -36,11 +41,15 @@ def load_config(path: Path) -> dict:
         "max_clip_seconds": 60,
         "latest_per_source": 2,
         "max_video_minutes": 90,
+        "kick_max_video_minutes": 300,
+        "kick_section_start_minutes": 10,
+        "kick_section_minutes": 60,
         "whisper_model": "small",
         "language": None,
         "layout": "blur",
         "caption_words": 3,
         "caption_font_size": 72,
+        "caption_font": default_font(),
         "claude_model": "claude-opus-5-5",
         "topic": "GTA 6",
         "hashtags": "",
@@ -55,7 +64,7 @@ def load_config(path: Path) -> dict:
 
 def ytdlp() -> list[str]:
     """yt-dlp-Basisbefehl, optional mit Cookies (gegen YouTubes Bot-Sperre in der Cloud)."""
-    cmd = ["yt-dlp"]
+    cmd = [sys.executable, "-m", "yt_dlp"]  # funktioniert auch ohne aktivierte venv
     cookies = os.environ.get("YTDLP_COOKIES_FILE")
     if cookies and Path(cookies).exists() and Path(cookies).stat().st_size > 0:
         cmd += ["--cookies", cookies]
@@ -72,7 +81,7 @@ def capture(cmd: list[str]) -> str:
 
 
 def run(cmd: list[str]) -> None:
-    print("+", " ".join(cmd[:6]), "..." if len(cmd) > 6 else "", flush=True)
+    print("+", " ".join(map(str, cmd[:6])), "..." if len(cmd) > 6 else "", flush=True)
     subprocess.run(cmd, check=True)
 
 
@@ -88,25 +97,40 @@ def expand_sources(sources: list[str], latest: int) -> list[str]:
         target = src.rstrip("/")
         if "/@" in target and not target.endswith(("/videos", "/streams")):
             target += "/videos"
+        if is_kick(target) and "/videos" not in target:
+            target += "/videos"  # Kanal -> VODs (der Kanal selbst ist nur der Livestream)
         out = capture([*ytdlp(), "--flat-playlist", "--playlist-end", str(latest), "--print", "url", target])
-        urls += [u.strip() for u in out.splitlines() if u.strip()]
+        # yt-dlp haengt bei Kick "#__youtubedl_smuggle=..." an, das brauchen wir nicht
+        urls += [u.strip().split("#")[0] for u in out.splitlines() if u.strip()]
     return urls
 
 
+def is_kick(url: str) -> bool:
+    return "kick.com/" in url
+
+
 def video_id(url: str) -> str:
+    k = re.search(r"kick\.com/[^/]+/videos/([0-9a-f-]{36})", url)
+    if k:
+        return "kick-" + k.group(1)
     m = re.search(r"(?:v=|youtu\.be/|/shorts/)([\w-]{11})", url)
     if m:  # ID direkt aus der URL, spart eine YouTube-Anfrage
         return m.group(1)
     return capture([*ytdlp(), "--print", "id", "--skip-download", url]).strip().splitlines()[-1]
 
 
-def download(url: str, vid: str, work: Path, max_minutes: int) -> tuple[Path, dict]:
+def download(url: str, vid: str, work: Path, max_minutes: int,
+             section: tuple[float, float] | None = None) -> tuple[Path, dict]:
+    """Video laden; mit section=(start, ende) in Sekunden nur diesen Ausschnitt (lange Streams)."""
     work.mkdir(parents=True, exist_ok=True)
+    if is_kick(url):
+        return download_kick(url, vid, work, max_minutes, section)
+    extra = ["--download-sections", f"*{section[0]:.0f}-{section[1]:.0f}"] if section else []
     run([
         *ytdlp(), "-f", "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080]/b",
-        "--merge-output-format", "mp4",
+        "--merge-output-format", "mp4", *extra,
         "--match-filter", f"duration < {max_minutes * 60} & !is_live",
-        "--write-info-json", "-o", str(work / "%(id)s.%(ext)s"), url,
+        "--write-info-json", "-o", str(work / f"{vid}.%(ext)s"), url,
     ])
     info_file = work / f"{vid}.info.json"
     if not info_file.exists():
@@ -116,6 +140,45 @@ def download(url: str, vid: str, work: Path, max_minutes: int) -> tuple[Path, di
     video = work / f"{vid}.mp4"
     if not video.exists():
         raise RuntimeError("Download fehlgeschlagen.")
+    return video, info
+
+
+def download_kick(url: str, vid: str, work: Path, max_minutes: int,
+                  section: tuple[float, float] | None) -> tuple[Path, dict]:
+    """Kick-VOD laden. Kicks Playlist ist vom Typ EVENT ohne ENDLIST, ffmpeg haelt sie fuer live
+    und springt ans Ende. Daher eine eigene Playlist nur mit den gewuenschten Segmenten bauen."""
+    import urllib.request
+
+    info = json.loads(capture([*ytdlp(), "-j", "-f", "b[height<=1080]/b", url]))
+    if info.get("is_live") or (info.get("duration") or 0) >= max_minutes * 60:
+        raise RuntimeError("Video wurde gefiltert (zu lang oder Livestream).")
+    req = urllib.request.Request(info["url"], headers={"User-Agent": "Mozilla/5.0"})
+    playlist = urllib.request.urlopen(req, timeout=60).read().decode("utf-8")
+    base = info["url"].rsplit("/", 1)[0] + "/"
+    lo, hi = section or (0.0, float("inf"))
+    out_lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-PLAYLIST-TYPE:VOD", "#EXT-X-TARGETDURATION:15"]
+    t, dur, n = 0.0, None, 0
+    for line in playlist.splitlines():
+        line = line.strip()
+        if line.startswith("#EXTINF:"):
+            dur = float(line[8:].split(",")[0])
+        elif line and not line.startswith("#") and dur is not None:
+            if t + dur > lo and t < hi:
+                seg = line if line.startswith("http") else base + line
+                out_lines += [f"#EXTINF:{dur:.3f},", seg]
+                n += 1
+            t += dur
+            dur = None
+    if not n:
+        raise RuntimeError("Kick-VOD: keine Segmente im gewuenschten Ausschnitt.")
+    m3u8 = work / f"{vid}.m3u8"
+    m3u8.write_text("\n".join(out_lines + ["#EXT-X-ENDLIST", ""]), encoding="utf-8")
+    video = work / f"{vid}.mp4"
+    run(["ffmpeg", "-y", "-loglevel", "error", "-protocol_whitelist", "file,http,https,tcp,tls,crypto",
+         "-i", str(m3u8), "-c", "copy", "-bsf:a", "aac_adtstoasc", "-movflags", "+faststart", str(video)])
+    m3u8.unlink(missing_ok=True)
+    info.setdefault("webpage_url", url)
+    info["id"] = vid
     return video, info
 
 
@@ -267,6 +330,7 @@ def ass_escape(s: str) -> str:
 
 def write_ass(words: list[Word], h: Highlight, path: Path, cfg: dict) -> None:
     fs = cfg["caption_font_size"]
+    font = cfg.get("caption_font") or default_font()
     header = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: 1080
@@ -274,8 +338,8 @@ PlayResY: 1920
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Cap,DejaVu Sans,{fs},&H0000E5FF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,6,2,2,60,60,520,1
-Style: Hook,DejaVu Sans,{int(fs * 0.9)},&H0000E5FF,&H0000E5FF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,7,2,8,60,60,260,1
+Style: Cap,{font},{fs},&H0000E5FF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,6,2,2,60,60,520,1
+Style: Hook,{font},{int(fs * 0.9)},&H0000E5FF,&H0000E5FF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,7,2,8,60,60,260,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -299,7 +363,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
 
 def render(video: Path, h: Highlight, ass: Path, out: Path, layout: str) -> None:
-    sub = "subtitles=" + str(ass).replace("\\", "/").replace(":", "\\:")
+    # Windows: C:\Users\x\a.ass -> 'C\:/Users/x/a.ass' (Doppelpunkt escapen, in Quotes fuer filter_complex)
+    sub = "subtitles='" + str(ass.resolve()).replace("\\", "/").replace(":", "\\:") + "'"
     if layout == "crop":
         vf = f"crop=ih*9/16:ih,scale=1080:1920,{sub}"
         filters = ["-vf", vf]
@@ -319,6 +384,14 @@ def render(video: Path, h: Highlight, ass: Path, out: Path, layout: str) -> None
     ])
 
 
+def media_duration(path: Path) -> float | None:
+    try:
+        out = capture(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)])
+        return float(out.strip())
+    except (RuntimeError, ValueError, OSError):
+        return None
+
+
 def slug(s: str) -> str:
     return re.sub(r"[^a-zA-Z0-9]+", "-", s).strip("-").lower()[:50] or "clip"
 
@@ -327,13 +400,21 @@ def slug(s: str) -> str:
 
 def process(url: str, vid: str, cfg: dict) -> list[Path]:
     work = ROOT / cfg["work_dir"]
-    video, info = download(url, vid, work, cfg["max_video_minutes"])
+    section = None
+    max_minutes = cfg["max_video_minutes"]
+    if is_kick(url):  # Kick-VODs sind lange Streams: nur einen Ausschnitt laden und transkribieren
+        max_minutes = cfg["kick_max_video_minutes"]
+        if cfg.get("kick_section_minutes"):
+            s0 = float(cfg.get("kick_section_start_minutes") or 0) * 60
+            section = (s0, s0 + float(cfg["kick_section_minutes"]) * 60)
+    video, info = download(url, vid, work, max_minutes, section)
     print(f"Transkribiere: {info.get('title')}", flush=True)
     words = transcribe(video, cfg["whisper_model"], cfg["language"])
     if not words:
         video.unlink(missing_ok=True)
         raise RuntimeError("Keine Sprache im Video erkannt, Highlights brauchen ein Transkript.")
-    duration = float(info.get("duration") or words[-1].end)
+    duration = media_duration(video) or float(info.get("duration") or words[-1].end)
+    offset = section[0] if section else 0.0  # Clip-Zeiten relativ zum geladenen Ausschnitt
 
     if os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"):
         highlights = pick_highlights_claude(transcript_lines(words), info, cfg)
@@ -355,6 +436,7 @@ def process(url: str, vid: str, cfg: dict) -> list[Path]:
         render(video, h, ass, out, cfg["layout"])
         made.append(out)
         meta.append({"file": out.name, "start": round(h.start, 2), "end": round(h.end, 2),
+                     "source_start": round(h.start + offset, 2),
                      "title": h.title, "hook": h.hook, "source": info.get("webpage_url", url)})
     (out_dir / "clips.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     video.unlink(missing_ok=True)
