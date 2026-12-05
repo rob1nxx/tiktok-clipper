@@ -28,3 +28,5 @@ fi
 .venv/bin/python export_tiktok.py || echo "TikTok-Export fehlgeschlagen"
 # Danach neue Videos clippen (fuer den naechsten Tag)
 .venv/bin/python clipper.py --sources sources.txt
+# Captions auch fuer die eben geschnittenen Clips anlegen
+.venv/bin/python export_tiktok.py || echo "TikTok-Export fehlgeschlagen"
