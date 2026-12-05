@@ -24,5 +24,7 @@ git pull --ff-only --autostash || echo "git pull fehlgeschlagen, laufe mit lokal
 if [ -f client_secret.json ] && [ -f token.json ]; then
   .venv/bin/python upload_youtube.py --limit 6 || echo "YouTube-Upload fehlgeschlagen"
 fi
+# TikTok-Captions (.txt) neben die Clips legen, gesperrte Clips nach nicht-posten/ verschieben
+.venv/bin/python export_tiktok.py || echo "TikTok-Export fehlgeschlagen"
 # Danach neue Videos clippen (fuer den naechsten Tag)
 .venv/bin/python clipper.py --sources sources.txt
