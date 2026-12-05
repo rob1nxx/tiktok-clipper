@@ -19,4 +19,8 @@ if [ "$branch" != "main" ]; then
   fi
 fi
 git pull --ff-only --autostash || echo "git pull fehlgeschlagen, laufe mit lokalem Stand weiter"
-exec .venv/bin/python clipper.py --sources sources.txt
+.venv/bin/python clipper.py --sources sources.txt
+# YouTube-Upload (privat) nur, wenn die Einrichtung erledigt ist
+if [ -f client_secret.json ] && [ -f token.json ]; then
+  .venv/bin/python upload_youtube.py || echo "YouTube-Upload fehlgeschlagen"
+fi

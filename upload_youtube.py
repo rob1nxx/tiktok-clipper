@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""Fertige Clips als PRIVATE YouTube-Shorts hochladen.
+
+Einmalige Einrichtung: siehe README, Abschnitt "YouTube-Upload".
+  - client_secret.json (OAuth-Client vom Typ "Desktop-App") neben dieses Skript legen
+  - beim ersten Start oeffnet sich der Browser zum Google-Login, danach wird token.json gespeichert
+
+Nutzung:
+  python upload_youtube.py            # alle noch nicht hochgeladenen Clips
+  python upload_youtube.py --limit 3  # hoechstens 3 Clips
+Die Videos sind privat. Du pruefst sie im YouTube Studio und stellst sie selbst auf oeffentlich.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+import yaml
+from google.auth.transport.requests import Request
+from google.oauth2.credentials import Credentials
+from google_auth_oauthlib.flow import InstalledAppFlow
+from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
+from googleapiclient.http import MediaFileUpload
+
+ROOT = Path(__file__).resolve().parent
+SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
+SECRET = ROOT / "client_secret.json"
+TOKEN = ROOT / "token.json"
+STATE = ROOT / "uploaded_youtube.json"
+
+
+def youtube():
+    creds = Credentials.from_authorized_user_file(str(TOKEN), SCOPES) if TOKEN.exists() else None
+    if creds and creds.expired and creds.refresh_token:
+        try:
+            creds.refresh(Request())
+        except Exception:
+            creds = None
+    if not creds or not creds.valid:
+        if not SECRET.exists():
+            sys.exit(f"client_secret.json fehlt in {ROOT}. Siehe README, Abschnitt YouTube-Upload.")
+        if not sys.stdin.isatty() and not TOKEN.exists():
+            sys.exit("Erster Login muss einmal von Hand im Terminal laufen: python upload_youtube.py")
+        creds = InstalledAppFlow.from_client_secrets_file(str(SECRET), SCOPES).run_local_server(port=0)
+    TOKEN.write_text(creds.to_json())
+    return build("youtube", "v3", credentials=creds)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--limit", type=int, default=6, help="max. Uploads pro Lauf (YouTube-Tageskontingent)")
+    args = ap.parse_args()
+
+    cfg = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8")) or {}
+    out_dir = Path(cfg.get("output_dir", "output"))
+    out_dir = out_dir if out_dir.is_absolute() else ROOT / out_dir
+    hashtags = cfg.get("hashtags", "")
+    done: dict = json.loads(STATE.read_text()) if STATE.exists() else {}
+
+    todo = []
+    for meta_file in sorted(out_dir.glob("*/clips.json")):
+        for clip in json.loads(meta_file.read_text(encoding="utf-8")):
+            path = meta_file.parent / clip["file"]
+            if path.exists() and str(path) not in done:
+                todo.append((path, clip))
+    if not todo:
+        print("Keine neuen Clips zum Hochladen.")
+        return 0
+
+    yt = youtube()
+    for path, clip in todo[: args.limit]:
+        title = clip["title"] if "#shorts" in clip["title"].lower() else f"{clip['title']} #Shorts"
+        body = {
+            "snippet": {
+                "title": title[:100],
+                "description": f"{clip['title']}\n\n{hashtags} #Shorts".strip(),
+                "tags": [t.lstrip("#") for t in hashtags.split()],
+                "categoryId": "22",
+            },
+            "status": {"privacyStatus": "private", "selfDeclaredMadeForKids": False},
+        }
+        try:
+            req = yt.videos().insert(part="snippet,status", body=body,
+                                     media_body=MediaFileUpload(str(path), chunksize=-1, resumable=True))
+            resp = None
+            while resp is None:
+                _, resp = req.next_chunk()
+        except HttpError as e:
+            if "quota" in str(e).lower():
+                print("YouTube-Tageskontingent erreicht, der Rest folgt beim naechsten Lauf.")
+                break
+            print(f"FEHLER bei {path.name}: {e}", file=sys.stderr)
+            continue
+        url = f"https://youtube.com/shorts/{resp['id']}"
+        done[str(path)] = url
+        STATE.write_text(json.dumps(done, indent=2))
+        print(f"Hochgeladen (privat): {path.name} -> {url}", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
