@@ -43,6 +43,7 @@ def load_config(path: Path) -> dict:
         "caption_font_size": 72,
         "claude_model": "claude-opus-5-5",
         "topic": "GTA 6",
+        "hashtags": "",
         "output_dir": "output",
         "work_dir": "work",
         "state_file": "processed.txt",
@@ -345,6 +346,9 @@ def process(url: str, vid: str, cfg: dict) -> list[Path]:
     made, meta = [], []
     for i, h in enumerate(highlights[: cfg["clips_per_video"]], 1):
         h = snap_to_words(h, words, cfg, duration)
+        for tag in cfg["hashtags"].split():
+            if tag.lower() not in h.title.lower():
+                h.title = f"{h.title} {tag}"
         ass = work / f"{info['id']}_{i}.ass"
         write_ass(words, h, ass, cfg)
         out = out_dir / f"{i:02d}-{slug(h.title)}.mp4"
