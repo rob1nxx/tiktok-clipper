@@ -1,7 +1,7 @@
 #!/bin/zsh
 # Taeglicher lokaler Lauf (macOS): Repo aktualisieren und Clipper starten.
 # ffmpeg-full zuerst im PATH, weil das normale Homebrew-ffmpeg kein libass (Untertitel) hat.
-export PATH="/opt/homebrew/opt/ffmpeg-full/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/bin:/bin:/usr/sbin:/sbin"
+export PATH="$HOME/.local/bin:/opt/homebrew/opt/ffmpeg-full/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/bin:/bin:/usr/sbin:/sbin"
 cd "$(dirname "$0")" || exit 1
 echo "===== $(date '+%Y-%m-%d %H:%M:%S') ====="
 git fetch --quiet --prune origin || echo "git fetch fehlgeschlagen"
@@ -19,8 +19,10 @@ if [ "$branch" != "main" ]; then
   fi
 fi
 git pull --ff-only --autostash || echo "git pull fehlgeschlagen, laufe mit lokalem Stand weiter"
-.venv/bin/python clipper.py --sources sources.txt
-# YouTube-Upload (privat) nur, wenn die Einrichtung erledigt ist
+# Zuerst fertige Clips hochladen (privat, max. 6), damit die Uploads puenktlich kommen,
+# nur wenn die Einrichtung erledigt ist
 if [ -f client_secret.json ] && [ -f token.json ]; then
-  .venv/bin/python upload_youtube.py || echo "YouTube-Upload fehlgeschlagen"
+  .venv/bin/python upload_youtube.py --limit 6 || echo "YouTube-Upload fehlgeschlagen"
 fi
+# Danach neue Videos clippen (fuer den naechsten Tag)
+.venv/bin/python clipper.py --sources sources.txt

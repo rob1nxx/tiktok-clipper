@@ -227,6 +227,7 @@ class Highlight:
     end: float
     title: str
     hook: str = ""
+    description: str = ""
 
 
 HIGHLIGHT_SCHEMA = {
@@ -314,7 +315,50 @@ def snap_to_words(h: Highlight, words: list[Word], cfg: dict, duration: float) -
     end = min((ends[-1] if ends else end) + 0.3, duration)
     if end - start < cfg["min_clip_seconds"]:
         end = min(start + cfg["min_clip_seconds"], duration)
-    return Highlight(start, end, h.title, h.hook)
+    return Highlight(start, end, h.title, h.hook, h.description)
+
+
+CAPTION_PROMPT = """You write TikTok/YouTube Shorts captions for an official {topic} clipping campaign.
+Clip transcript (English):
+<<<{text}>>>
+Source video title: {source_title}
+
+Return ONLY a JSON object with these keys:
+- "title": catchy English title, max 90 characters, must end with "{tags} #Shorts"
+- "hook": text overlay for the first 3 seconds, max 6 English words
+- "description": 1-2 English sentences, then "{tags} #trading #daytrading"
+Rules: no clickbait lies, never show {topic} in a negative light, no claims about profits
+or earnings that are not said in the transcript, no financial advice."""
+
+
+def captions_with_claude_cli(text: str, info: dict, cfg: dict) -> dict | None:
+    """Ohne API-Key: Titel/Hook/Beschreibung ueber das lokal angemeldete Claude-Code-CLI erzeugen."""
+    import shutil
+
+    exe = shutil.which("claude")
+    if not exe or not text.strip():
+        return None
+    tags = cfg.get("hashtags") or ""
+    prompt = CAPTION_PROMPT.format(topic=cfg["topic"], text=text[:4000], tags=tags,
+                                   source_title=info.get("title", ""))
+    try:
+        res = subprocess.run([exe, "-p", prompt, "--output-format", "json"], capture_output=True,
+                             text=True, timeout=120, stdin=subprocess.DEVNULL)
+        outer = json.loads(res.stdout)
+        if outer.get("is_error"):
+            print(f"Claude-CLI: {outer.get('result')}", flush=True)
+            return None
+        raw = outer.get("result", "")
+        data = json.loads(raw[raw.index("{"): raw.rindex("}") + 1])
+        title, hook, desc = (str(data.get(k, "")).strip() for k in ("title", "hook", "description"))
+        if not title:
+            return None
+        if "#shorts" not in title.lower():
+            title = f"{title} #Shorts"
+        return {"title": title[:100], "hook": " ".join(hook.split()[:6]), "description": desc}
+    except (subprocess.SubprocessError, ValueError, OSError) as e:
+        print(f"Claude-CLI-Captions fehlgeschlagen: {e}", flush=True)
+        return None
 
 
 # --------------------------------------------------------------------------- 4. render
@@ -416,7 +460,8 @@ def process(url: str, vid: str, cfg: dict) -> list[Path]:
     duration = media_duration(video) or float(info.get("duration") or words[-1].end)
     offset = section[0] if section else 0.0  # Clip-Zeiten relativ zum geladenen Ausschnitt
 
-    if os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"):
+    use_api = bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"))
+    if use_api:
         highlights = pick_highlights_claude(transcript_lines(words), info, cfg)
     else:
         print("Kein ANTHROPIC_API_KEY gesetzt, nutze einfache Heuristik.", flush=True)
@@ -427,6 +472,11 @@ def process(url: str, vid: str, cfg: dict) -> list[Path]:
     made, meta = [], []
     for i, h in enumerate(highlights[: cfg["clips_per_video"]], 1):
         h = snap_to_words(h, words, cfg, duration)
+        text = " ".join(w.text for w in words if w.start >= h.start and w.end <= h.end + 0.3)
+        if not use_api:
+            cap = captions_with_claude_cli(text, info, cfg)
+            if cap:
+                h.title, h.hook, h.description = cap["title"], cap["hook"], cap["description"]
         for tag in cfg["hashtags"].split():
             if tag.lower() not in h.title.lower():
                 h.title = f"{h.title} {tag}"
@@ -437,7 +487,8 @@ def process(url: str, vid: str, cfg: dict) -> list[Path]:
         made.append(out)
         meta.append({"file": out.name, "start": round(h.start, 2), "end": round(h.end, 2),
                      "source_start": round(h.start + offset, 2),
-                     "title": h.title, "hook": h.hook, "source": info.get("webpage_url", url)})
+                     "title": h.title, "hook": h.hook, "description": h.description,
+                     "text": text, "source": info.get("webpage_url", url)})
     (out_dir / "clips.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     video.unlink(missing_ok=True)
     return made

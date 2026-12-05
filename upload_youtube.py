@@ -64,6 +64,8 @@ def main() -> int:
     for meta_file in sorted(out_dir.glob("*/clips.json")):
         for clip in json.loads(meta_file.read_text(encoding="utf-8")):
             path = meta_file.parent / clip["file"]
+            if clip.get("skip"):  # z. B. Inhalte, die nicht zu den Kampagnenregeln passen
+                continue
             if path.exists() and str(path) not in done:
                 todo.append((path, clip))
     if not todo:
@@ -76,7 +78,7 @@ def main() -> int:
         body = {
             "snippet": {
                 "title": title[:100],
-                "description": f"{clip['title']}\n\n{hashtags} #Shorts".strip(),
+                "description": (clip.get("description") or f"{clip['title']}\n\n{hashtags}").strip() + " #Shorts",
                 "tags": [t.lstrip("#") for t in hashtags.split()],
                 "categoryId": "22",
             },
