@@ -32,3 +32,16 @@ python clipper.py --sources sources.txt
 ```
 
 Die Clips landen in `output/`.
+
+## YouTube-Upload (privat)
+
+`upload_youtube.py` lädt neue Clips als **private** Shorts hoch. Du prüfst sie im YouTube Studio, stellst sie auf öffentlich und reichst den Link ein. Der tägliche Lauf startet den Upload automatisch, sobald die Einrichtung erledigt ist.
+
+Einmalige Einrichtung (ca. 10 Minuten):
+1. [console.cloud.google.com](https://console.cloud.google.com) öffnen, mit dem Google-Konto deines YouTube-Kanals anmelden und ein neues Projekt „tiktok-clipper“ anlegen.
+2. *APIs & Dienste → Bibliothek*: „YouTube Data API v3“ suchen und **Aktivieren**.
+3. *APIs & Dienste → OAuth-Zustimmungsbildschirm*: Typ „Extern“, App-Name „tiktok-clipper“, deine E-Mail eintragen. Unter *Testnutzer* deine eigene Google-Adresse hinzufügen.
+4. *APIs & Dienste → Anmeldedaten → Anmeldedaten erstellen → OAuth-Client-ID*, Typ **Desktop-App**. Die JSON-Datei herunterladen, in `client_secret.json` umbenennen und in den Ordner `tiktok-clipper` legen.
+5. Einmal im Terminal `.venv/bin/python upload_youtube.py` starten und im Browser zustimmen (Warnung „App nicht überprüft“ → *Weiter*).
+
+Hinweis: Ohne Prüfung durch Google bleiben per API hochgeladene Videos privat, und das Tageskontingent reicht für ein paar Uploads am Tag. Im Testmodus muss der Login etwa alle 7 Tage erneuert werden (Schritt 5 wiederholen).

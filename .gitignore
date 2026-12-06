@@ -3,3 +3,8 @@ output/
 __pycache__/
 *.pyc
 .venv/
+clipper.log
+client_secret.json
+token.json
+uploaded_youtube.json
+.DS_Store

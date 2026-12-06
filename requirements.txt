@@ -3,3 +3,6 @@ bgutil-ytdlp-pot-provider
 faster-whisper==1.2.1
 anthropic>=2.17.0
 PyYAML>=6.0
+av<19  # faster-whisper 1.2.1 braucht metadata_errors, das es in av 19 nicht mehr gibt
+google-api-python-client>=2.150
+google-auth-oauthlib>=1.2
