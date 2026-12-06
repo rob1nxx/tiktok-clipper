@@ -48,6 +48,7 @@ def load_config(path: Path) -> dict:
         "score_weights": None,       # Gewichte fuers Highlight-Scoring, siehe DEFAULT_WEIGHTS
         "series_enabled": True,      # lange starke Strecken als mehrteilige Storyline schneiden
         "series_max_parts": 3,
+        "series_per_video": 2,       # wie viele Storylines (Part 1/2/3) pro Video hoechstens
         "skip_title_words": [],      # Videos mit diesen Woertern im Titel nicht clippen
         "whisper_model": "small",
         "language": None,
@@ -256,6 +257,7 @@ class Highlight:
     part: int = 0
     parts: int = 0
     reason: str = ""      # warum der Moment gewaehlt wurde (Scoring)
+    hype: int = 0         # 0-100: wie gehypt der Moment im Vergleich zum restlichen Video ist
 
 
 HIGHLIGHT_SCHEMA = {
@@ -338,7 +340,7 @@ def pick_highlights_heuristic(words: list[Word], cfg: dict) -> list[Highlight]:
 
 EXCITED_WORDS = {"bro", "insane", "crazy", "lets", "let's", "go", "oh", "wow", "dude", "holy", "what",
                  "no", "yes", "boom", "huge", "massive", "unbelievable", "wild", "omg", "god"}
-DEFAULT_WEIGHTS = {"heatmap": 3.0, "chat": 2.0, "audio": 1.5, "speech": 1.0, "excitement": 1.0}
+DEFAULT_WEIGHTS = {"heatmap": 4.0, "chat": 2.0, "audio": 2.5, "speech": 0.5, "excitement": 2.0}
 
 
 def _robust_z(x):
@@ -479,37 +481,54 @@ def pick_highlights_scored(video: Path, words: list[Word], info: dict, offset: f
     taken: list[tuple[int, int]] = []
     highlights: list[Highlight] = []
     slots = cfg["clips_per_video"]
+    base, top = float(np.median(win)), float(win.max())
 
-    # Serie: lange, durchgehend starke Strecke mit fortlaufender Sprache
-    if cfg.get("series_enabled", True) and cfg.get("series_max_parts", 3) >= 2:
+    def hype(a: int, b: int) -> int:
+        """Hype 0-100: 100 = staerkster Moment des Videos, 0 = durchschnittliche Stelle."""
+        m = float(total[a:b].mean())
+        return int(round(100 * min(max((m - base) / max(top - base, 1e-6), 0.0), 1.0)))
+
+    # Serien: um die gehyptesten Stellen herum eine Storyline bauen (Aufbau -> Hoehepunkt -> Reaktion)
+    max_parts = int(cfg.get("series_max_parts", 3))
+    if cfg.get("series_enabled", True) and max_parts >= 2:
         sm = _smooth(total, 15)
-        thr = np.quantile(sm, 0.85)
-        best = None
-        t = 0
-        while t < n:
-            if sm[t] > thr:
-                u = t
-                while u < n and sm[u] > thr:
-                    u += 1
-                if (u - t) >= cfg["max_clip_seconds"] * 1.3 and (best is None or sm[t:u].mean() * (u - t) > best[2]):
-                    best = (t, u, sm[t:u].mean() * (u - t))
-                t = u
-            else:
-                t += 1
-        if best:
-            a, b, _ = best
-            k = min(cfg.get("series_max_parts", 3), math.ceil((b - a) / cfg["max_clip_seconds"]))
-            b = min(b, a + k * cfg["max_clip_seconds"])
+        peak_thr = np.quantile(sm, 0.80)   # nur echte Hype-Spitzen werden zur Serie
+        keep_thr = np.quantile(sm, 0.55)   # solange es spannend bleibt, weiter mitnehmen
+        min_len = max(2 * L, 2 * cfg["min_clip_seconds"])
+        max_len = max_parts * cfg["max_clip_seconds"]
+        used = np.zeros(n, dtype=bool)
+        for _ in range(int(cfg.get("series_per_video", 1))):
+            if slots <= 0:
+                break
+            masked = np.where(used, -np.inf, sm)
+            peak = int(np.argmax(masked))
+            if not np.isfinite(masked[peak]) or masked[peak] < peak_thr:
+                break
+            a, b = peak, peak + 1
+            while b - a < max_len:
+                left = sm[a - 1] if a > 0 and not used[a - 1] else -np.inf
+                right = sm[b] if b < n and not used[b] else -np.inf
+                if max(left, right) == -np.inf or (b - a >= min_len and max(left, right) < keep_thr):
+                    break
+                if left >= right:
+                    a -= 1
+                else:
+                    b += 1
+            if b - a < min_len:
+                used[max(0, a - 30):b + 30] = True
+                continue
+            k = max(2, min(max_parts, math.ceil((b - a) / cfg["max_clip_seconds"])))
             step = (b - a) / k
-            if step >= cfg["min_clip_seconds"]:
-                sid = f"s{a}"
-                for p in range(k):
-                    s, e = a + p * step, a + (p + 1) * step
-                    highlights.append(Highlight(s, e, f"{cfg['topic']} Story", series_id=sid, part=p + 1,
-                                                parts=k, reason=_reason(parts, int(s), int(e))))
-                taken.append((a, b))
-                slots -= 1
-                print(f"Serie {sid}: {k} Teile ab {a // 60}:{a % 60:02d} ({_reason(parts, a, b)})", flush=True)
+            sid = f"s{a}"
+            for p in range(k):
+                s, e = a + p * step, a + (p + 1) * step
+                highlights.append(Highlight(s, e, f"{cfg['topic']} Story", series_id=sid, part=p + 1, parts=k,
+                                            reason=_reason(parts, int(s), int(e)), hype=hype(int(s), int(e))))
+            taken.append((a, b))
+            used[max(0, a - 30):b + 30] = True
+            slots -= 1
+            print(f"Serie {sid}: {k} Teile ab {a // 60}:{a % 60:02d}, Hype {hype(a, b)} ({_reason(parts, a, b)})",
+                  flush=True)
 
     cands: list[Highlight] = []
     for t in np.argsort(win)[::-1]:
@@ -519,8 +538,9 @@ def pick_highlights_scored(video: Path, words: list[Word], info: dict, offset: f
         if any(t < e + 5 and t + L > s - 5 for s, e in taken):
             continue
         taken.append((t, t + L))
-        cands.append(Highlight(t, t + L, f"{cfg['topic']} Highlight", reason=_reason(parts, t, t + L)))
-        print(f"Kandidat {t // 60}:{t % 60:02d} Score {win[t]:+.2f}: {cands[-1].reason}", flush=True)
+        cands.append(Highlight(t, t + L, f"{cfg['topic']} Highlight", reason=_reason(parts, t, t + L),
+                               hype=hype(t, t + L)))
+        print(f"Kandidat {t // 60}:{t % 60:02d} Hype {cands[-1].hype}: {cands[-1].reason}", flush=True)
     picked = select_with_claude_cli(cands, words, info, cfg, slots) if slots > 0 else []
     highlights += [cands[i] for i in picked] if picked else cands[:max(slots, 0)]
     return sorted(highlights, key=lambda h: h.start)
@@ -537,10 +557,11 @@ def select_with_claude_cli(cands: list[Highlight], words: list[Word], info: dict
     lines = []
     for i, c in enumerate(cands):
         text = " ".join(w.text for w in words if c.start <= w.start < c.end)
-        lines.append(f"[{i}] ({c.reason}) {text[:1200]}")
+        lines.append(f"[{i}] (hype {c.hype}/100: {c.reason}) {text[:1200]}")
     prompt = (f"Pick the {k} best moments for TikTok/Shorts clips from this {cfg['topic']} video "
               f"('{info.get('title', '')}'). Rules: {cfg['topic']} is in the clip, never shows {cfg['topic']} "
-              "negatively, understandable on its own, strong first sentence, no slurs, no gambling.\n\n"
+              "negatively, understandable on its own, strong first sentence, no slurs, no gambling. "
+              "Prefer the most hyped moments (high hype score: replayed, loud, excited reactions).\n\n"
               + "\n\n".join(lines) + f"\n\nReturn ONLY a JSON list of {k} indices, best first, e.g. [3, 0, 5].")
     try:
         res = subprocess.run([exe, "-p", prompt, "--output-format", "json"], capture_output=True, text=True,
@@ -787,7 +808,7 @@ def process(url: str, vid: str, cfg: dict) -> list[Path]:
         meta.append({"file": out.name, "start": round(h.start, 2), "end": round(h.end, 2),
                      "source_start": round(h.start + offset, 2),
                      "title": h.title, "hook": h.hook, "description": h.description,
-                     "text": text, "reason": h.reason, "series_id": h.series_id, "part": h.part,
+                     "text": text, "reason": h.reason, "hype": h.hype, "series_id": h.series_id, "part": h.part,
                      "parts": h.parts, "source": info.get("webpage_url", url)})
     (out_dir / "clips.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     video.unlink(missing_ok=True)

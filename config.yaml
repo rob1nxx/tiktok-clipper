@@ -13,8 +13,9 @@ caption_words: 3            # Woerter pro Untertitel-Einblendung
 caption_font_size: 72
 claude_model: claude-opus-5-5
 # Highlight-Scoring ohne API-Key (hoeher = wichtiger)
-score_weights: {heatmap: 3, chat: 2, audio: 1.5, speech: 1, excitement: 1}
+score_weights: {heatmap: 4, chat: 2, audio: 2.5, speech: 0.5, excitement: 2}  # Hype zaehlt am meisten
 series_enabled: true        # lange starke Strecken als Storyline in Teilen (Part 1/3 ...)
 series_max_parts: 3
+series_per_video: 2         # bis zu 2 Storylines pro Video, um die gehyptesten Stellen herum
 # Videos mit diesen Woertern im Titel werden nicht geclippt (Kampagnenregeln)
 skip_title_words: [stake, gambling, gamble, casino, slots, blackjack, roulette, "1000x", plinko]

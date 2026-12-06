@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parent
 TIKTOK_TAGS = "#TJR #trading #daytrading #fyp"
 BLOCKED_DIR = "nicht-posten"
 POSTED_DIR = "gepostet"  # hierhin zieht Robin Clips, die schon auf TikTok sind
+HYPE_MARK = 60  # ab diesem Hype-Wert (0-100) wird ein Clip in der Sammeldatei markiert
 SUMMARY = "TIKTOK-CAPTIONS.txt"  # Sammeldatei mit allen Captions, neueste oben
 
 
@@ -49,7 +50,7 @@ def main() -> int:
     out_dir = out_dir if out_dir.is_absolute() else ROOT / out_dir
 
     written = blocked = posted = 0
-    summary: list[tuple[float, str]] = []
+    summary: list[tuple[float, str, str]] = []
     for meta_file in sorted(out_dir.glob("*/clips.json")):
         meta = json.loads(meta_file.read_text(encoding="utf-8"))
         changed = False
@@ -80,15 +81,22 @@ def main() -> int:
                 txt.write_text(caption(clip), encoding="utf-8")
                 written += 1
             if src.exists() and not clip.get("tiktok_posted"):
-                summary.append((src.stat().st_mtime,
-                                f"{meta_file.parent.name} / {src.name}\n\n{caption(clip)}"))
+                tags = []
+                if clip.get("hype", 0) >= HYPE_MARK:
+                    tags.append(f"HYPE {clip['hype']}")
+                if clip.get("series_id"):
+                    tags.append(f"SERIE Part {clip.get('part')}/{clip.get('parts')}, in Reihenfolge posten")
+                head = f"[{' | '.join(tags)}] " if tags else ""
+                summary.append((src.stat().st_mtime, f"{meta_file.parent.name}/{src.name}",
+                                f"{head}{meta_file.parent.name} / {src.name}\n\n{caption(clip)}"))
         if changed:
             meta_file.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     lines = [f"TikTok-Captions: {len(summary)} noch nicht gepostete Clips, neueste oben.",
              "Clip in tiktok.com/upload ziehen, Text darunter in die Beschreibung kopieren.",
              f"Danach den Clip in den Unterordner '{POSTED_DIR}' seines Ordners ziehen.\n"]
     day = None
-    for mtime, block in sorted(summary, key=lambda x: (-x[0], x[1])):
+    # neueste Tage oben; innerhalb eines Tages nach Ordner und Dateiname, damit Part 1 vor Part 2 steht
+    for mtime, _, block in sorted(summary, key=lambda x: (-datetime.fromtimestamp(x[0]).toordinal(), x[1])):
         d = datetime.fromtimestamp(mtime).strftime("%d.%m.%Y")
         if d != day:
             lines += ["", f"######## NEU AM {d} ########", ""]
