@@ -49,6 +49,13 @@ def youtube():
     return build("youtube", "v3", credentials=creds)
 
 
+def clip_key(path: Path) -> str:
+    folder = path.parent
+    if folder.name in ("gepostet", "nicht-posten"):
+        folder = folder.parent
+    return f"{folder.name}/{path.name}"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=6, help="max. Uploads pro Lauf (YouTube-Tageskontingent)")
@@ -59,6 +66,8 @@ def main() -> int:
     out_dir = out_dir if out_dir.is_absolute() else ROOT / out_dir
     hashtags = cfg.get("hashtags", "")
     done: dict = json.loads(STATE.read_text()) if STATE.exists() else {}
+    # Clips koennen in Unterordner (gepostet/) wandern: per "Videoordner/Dateiname" vergleichen
+    done_keys = {clip_key(Path(k)) for k in done}
 
     todo = []
     for meta_file in sorted(out_dir.glob("*/clips.json")):
@@ -66,7 +75,7 @@ def main() -> int:
             path = meta_file.parent / clip["file"]
             if clip.get("skip"):  # z. B. Inhalte, die nicht zu den Kampagnenregeln passen
                 continue
-            if path.exists() and str(path) not in done:
+            if path.exists() and clip_key(path) not in done_keys:
                 todo.append((path, clip))
     if not todo:
         print("Keine neuen Clips zum Hochladen.")
@@ -110,13 +119,14 @@ def main() -> int:
             while resp is None:
                 _, resp = req.next_chunk()
         except HttpError as e:
-            if "quota" in str(e).lower():
-                print("YouTube-Tageskontingent erreicht, der Rest folgt beim naechsten Lauf.")
+            if "quota" in str(e).lower() or "uploadLimitExceeded" in str(e):
+                print("YouTube-Tageslimit erreicht, der Rest folgt beim naechsten Lauf.")
                 break
             print(f"FEHLER bei {path.name}: {e}", file=sys.stderr)
             continue
         url = f"https://youtube.com/shorts/{resp['id']}"
         done[str(path)] = url
+        done_keys.add(clip_key(path))
         STATE.write_text(json.dumps(done, indent=2))
         print(f"Hochgeladen (privat): {path.name} -> {url}", flush=True)
     return 0
