@@ -72,6 +72,25 @@ def main() -> int:
         print("Keine neuen Clips zum Hochladen.")
         return 0
 
+    # Teile einer Storyline gehoeren zusammen: in Reihenfolge und am selben Tag hochladen
+    groups: list[list] = []
+    by_series: dict[str, list] = {}
+    for item in todo:
+        sid = item[1].get("series_id")
+        if sid:
+            key = f"{item[0].parent}/{sid}"
+            if key not in by_series:
+                by_series[key] = []
+                groups.append(by_series[key])
+            by_series[key].append(item)
+        else:
+            groups.append([item])
+    todo = []
+    for g in groups:
+        g.sort(key=lambda it: it[1].get("part", 0))
+        if len(todo) + len(g) <= args.limit or (not todo and len(g) > args.limit):
+            todo += g  # eine Serie nur aufteilen, wenn sie allein groesser als das Limit ist
+
     yt = youtube()
     for path, clip in todo[: args.limit]:
         title = clip["title"] if "#shorts" in clip["title"].lower() else f"{clip['title']} #Shorts"

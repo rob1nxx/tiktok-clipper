@@ -19,7 +19,7 @@ import os
 import re
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import yaml
@@ -41,9 +41,13 @@ def load_config(path: Path) -> dict:
         "max_clip_seconds": 60,
         "latest_per_source": 2,
         "max_video_minutes": 90,
-        "kick_max_video_minutes": 300,
-        "kick_section_start_minutes": 10,
-        "kick_section_minutes": 60,
+        # Lange Videos (Kick-VODs, YouTube ueber max_video_minutes): nur einen Ausschnitt nehmen
+        "long_video_max_minutes": 300,
+        "long_video_section_start_minutes": 10,
+        "long_video_section_minutes": 60,
+        "score_weights": None,       # Gewichte fuers Highlight-Scoring, siehe DEFAULT_WEIGHTS
+        "series_enabled": True,      # lange starke Strecken als mehrteilige Storyline schneiden
+        "series_max_parts": 3,
         "whisper_model": "small",
         "language": None,
         "layout": "blur",
@@ -80,9 +84,9 @@ def capture(cmd: list[str]) -> str:
     return res.stdout
 
 
-def run(cmd: list[str]) -> None:
+def run(cmd: list[str], timeout: float | None = None) -> None:
     print("+", " ".join(map(str, cmd[:6])), "..." if len(cmd) > 6 else "", flush=True)
-    subprocess.run(cmd, check=True)
+    subprocess.run(cmd, check=True, timeout=timeout)
 
 
 # --------------------------------------------------------------------------- 1. sources + download
@@ -125,13 +129,15 @@ def download(url: str, vid: str, work: Path, max_minutes: int,
     work.mkdir(parents=True, exist_ok=True)
     if is_kick(url):
         return download_kick(url, vid, work, max_minutes, section)
-    extra = ["--download-sections", f"*{section[0]:.0f}-{section[1]:.0f}"] if section else []
+    # Ausschnitte laufen ueber ffmpeg: haengende Verbindungen nach 60 s abbrechen
+    extra = ["--download-sections", f"*{section[0]:.0f}-{section[1]:.0f}",
+             "--downloader-args", "ffmpeg_i:-rw_timeout 60000000"] if section else []
     run([
         *ytdlp(), "-f", "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080]/b",
         "--merge-output-format", "mp4", *extra,
         "--match-filter", f"duration < {max_minutes * 60} & !is_live",
         "--write-info-json", "-o", str(work / f"{vid}.%(ext)s"), url,
-    ])
+    ], timeout=45 * 60)  # nie laenger als 45 Minuten an einem Download haengen
     info_file = work / f"{vid}.info.json"
     if not info_file.exists():
         raise RuntimeError("Video wurde gefiltert (zu lang oder Livestream).")
@@ -228,6 +234,10 @@ class Highlight:
     title: str
     hook: str = ""
     description: str = ""
+    series_id: str = ""   # Teile einer Storyline teilen sich die ID
+    part: int = 0
+    parts: int = 0
+    reason: str = ""      # warum der Moment gewaehlt wurde (Scoring)
 
 
 HIGHLIGHT_SCHEMA = {
@@ -306,6 +316,229 @@ def pick_highlights_heuristic(words: list[Word], cfg: dict) -> list[Highlight]:
     return sorted(picked, key=lambda h: h.start)
 
 
+# --------------------------------------------------------------------------- 3b. scoring (ohne API-Key)
+
+EXCITED_WORDS = {"bro", "insane", "crazy", "lets", "let's", "go", "oh", "wow", "dude", "holy", "what",
+                 "no", "yes", "boom", "huge", "massive", "unbelievable", "wild", "omg", "god"}
+DEFAULT_WEIGHTS = {"heatmap": 3.0, "chat": 2.0, "audio": 1.5, "speech": 1.0, "excitement": 1.0}
+
+
+def _robust_z(x):
+    import numpy as np
+
+    x = np.asarray(x, dtype=float)
+    med = np.median(x)
+    mad = np.median(np.abs(x - med)) * 1.4826
+    if mad < 1e-9:
+        mad = x.std() or 1.0
+    return np.clip((x - med) / mad, -3, 5)
+
+
+def _smooth(x, k: int):
+    import numpy as np
+
+    if k <= 1:
+        return np.asarray(x, dtype=float)
+    return np.convolve(x, np.ones(k) / k, mode="same")
+
+
+def loudness_per_second(video: Path, n: int):
+    """Lautheit (RMS in dB) pro Sekunde; Spitzen = Lachen, Schreien, Aufregung."""
+    import numpy as np
+
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(video), "-vn", "-ac", "1", "-ar", "8000",
+                          "-f", "s16le", "-"], capture_output=True).stdout
+    a = np.frombuffer(raw, dtype=np.int16).astype(np.float32)
+    out = np.full(n, -90.0)
+    for s in range(min(n, len(a) // 8000)):
+        seg = a[s * 8000:(s + 1) * 8000]
+        out[s] = 20 * np.log10(np.sqrt(np.mean(seg ** 2)) + 1e-6)
+    return out
+
+
+def heatmap_per_second(info: dict, n: int, offset: float):
+    """YouTube 'Meistgesehen'-Kurve (info['heatmap']) auf Sekunden des geladenen Ausschnitts."""
+    import numpy as np
+
+    hm = info.get("heatmap") or []
+    if not hm:
+        return None
+    out = np.zeros(n)
+    for seg in hm:
+        a, b = int(seg["start_time"] - offset), int(seg["end_time"] - offset) + 1
+        a, b = max(a, 0), min(b, n)
+        if a < b:
+            out[a:b] = seg.get("value", 0)
+    return out if out.any() else None
+
+
+def kick_chat_per_second(info: dict, n: int, offset: float, step: int = 15):
+    """Kick-Chat-Aktivitaet (Nachrichten pro Sekunde) waehrend des VODs, alle `step` Sekunden abgetastet."""
+    import datetime as dt
+    import urllib.request
+
+    import numpy as np
+
+    chan, ts = info.get("channel_id"), info.get("timestamp")
+    if not chan or not ts:
+        return None
+    out = np.zeros(n)
+    ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+    for t in range(0, n, step):
+        start = dt.datetime.fromtimestamp(ts + offset + t, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        req = urllib.request.Request(f"https://kick.com/api/v2/channels/{chan}/messages?start_time={start}",
+                                     headers={"User-Agent": ua, "Accept": "application/json"})
+        try:
+            msgs = json.loads(urllib.request.urlopen(req, timeout=10).read())["data"]["messages"]
+        except Exception:
+            return None if t == 0 else out  # ohne Chat weiter, wenn schon der erste Abruf scheitert
+        if len(msgs) >= 2:
+            times = [dt.datetime.fromisoformat(m["created_at"].replace("Z", "+00:00")).timestamp() for m in msgs]
+            rate = len(msgs) / max(1.0, max(times) - min(times))
+        else:
+            rate = len(msgs) / step
+        out[t:t + step] = rate
+    return out
+
+
+def speech_per_second(words: list[Word], n: int):
+    import numpy as np
+
+    wps, exc = np.zeros(n), np.zeros(n)
+    for w in words:
+        s = int(w.start)
+        if 0 <= s < n:
+            wps[s] += 1
+            t = w.text.lower().strip(".,!?\"'")
+            exc[s] += (2 if w.text.endswith("!") else 0) + (1 if w.text.endswith("?") else 0) + (1 if t in EXCITED_WORDS else 0)
+    return wps, exc
+
+
+def score_timeline(video: Path, words: list[Word], info: dict, offset: float, duration: float, cfg: dict):
+    """Score pro Sekunde aus Heatmap, Chat, Lautheit, Sprechtempo und Ausrufen (gewichtet, robuste z-Werte)."""
+    import numpy as np
+
+    n = int(duration) + 1
+    weights = {**DEFAULT_WEIGHTS, **(cfg.get("score_weights") or {})}
+    wps, exc = speech_per_second(words, n)
+    signals = {
+        "heatmap": heatmap_per_second(info, n, offset),
+        "chat": kick_chat_per_second(info, n, offset) if "kick.com" in str(info.get("webpage_url", "")) else None,
+        "audio": _smooth(loudness_per_second(video, n), 3),
+        "speech": _smooth(wps, 5),
+        "excitement": _smooth(exc, 5),
+    }
+    parts = {k: weights[k] * _robust_z(v) for k, v in signals.items() if v is not None and weights.get(k)}
+    total = sum(parts.values()) if parts else np.zeros(n)
+    # Stille (keine Woerter in der Naehe) ist fuer Clips wertlos
+    total = np.where(_smooth(wps, 7) < 0.3, total - 3, total)
+    return total, parts
+
+
+SIGNAL_LABELS = {"heatmap": "oft wiederholt (YouTube)", "chat": "Chat explodiert", "audio": "laut/aufgeregt",
+                 "speech": "schnelles Reden", "excitement": "Ausrufe"}
+
+
+def _reason(parts: dict, a: int, b: int) -> str:
+    means = sorted(((float(v[a:b].mean()), k) for k, v in parts.items()), reverse=True)
+    return ", ".join(f"{SIGNAL_LABELS[k]} ({m:+.1f})" for m, k in means[:2] if m > 0.2) or "solide"
+
+
+def pick_highlights_scored(video: Path, words: list[Word], info: dict, offset: float, duration: float,
+                           cfg: dict) -> list[Highlight]:
+    """Beste Momente nach Score; optional eine mehrteilige Serie fuer laengere zusammenhaengende Strecken."""
+    import math
+
+    import numpy as np
+
+    total, parts = score_timeline(video, words, info, offset, duration, cfg)
+    n = len(total)
+    L = int(min((cfg["min_clip_seconds"] + cfg["max_clip_seconds"]) / 2, n))
+    if L < 5:
+        return []
+    win = np.convolve(total, np.ones(L) / L, mode="valid")  # win[t] = Mittel ueber [t, t+L)
+
+    taken: list[tuple[int, int]] = []
+    highlights: list[Highlight] = []
+    slots = cfg["clips_per_video"]
+
+    # Serie: lange, durchgehend starke Strecke mit fortlaufender Sprache
+    if cfg.get("series_enabled", True) and cfg.get("series_max_parts", 3) >= 2:
+        sm = _smooth(total, 15)
+        thr = np.quantile(sm, 0.85)
+        best = None
+        t = 0
+        while t < n:
+            if sm[t] > thr:
+                u = t
+                while u < n and sm[u] > thr:
+                    u += 1
+                if (u - t) >= cfg["max_clip_seconds"] * 1.3 and (best is None or sm[t:u].mean() * (u - t) > best[2]):
+                    best = (t, u, sm[t:u].mean() * (u - t))
+                t = u
+            else:
+                t += 1
+        if best:
+            a, b, _ = best
+            k = min(cfg.get("series_max_parts", 3), math.ceil((b - a) / cfg["max_clip_seconds"]))
+            b = min(b, a + k * cfg["max_clip_seconds"])
+            step = (b - a) / k
+            if step >= cfg["min_clip_seconds"]:
+                sid = f"s{a}"
+                for p in range(k):
+                    s, e = a + p * step, a + (p + 1) * step
+                    highlights.append(Highlight(s, e, f"{cfg['topic']} Story", series_id=sid, part=p + 1,
+                                                parts=k, reason=_reason(parts, int(s), int(e))))
+                taken.append((a, b))
+                slots -= 1
+                print(f"Serie {sid}: {k} Teile ab {a // 60}:{a % 60:02d} ({_reason(parts, a, b)})", flush=True)
+
+    cands: list[Highlight] = []
+    for t in np.argsort(win)[::-1]:
+        if len(cands) >= max(8, slots * 3) or slots <= 0:
+            break
+        t = int(t)
+        if any(t < e + 5 and t + L > s - 5 for s, e in taken):
+            continue
+        taken.append((t, t + L))
+        cands.append(Highlight(t, t + L, f"{cfg['topic']} Highlight", reason=_reason(parts, t, t + L)))
+        print(f"Kandidat {t // 60}:{t % 60:02d} Score {win[t]:+.2f}: {cands[-1].reason}", flush=True)
+    picked = select_with_claude_cli(cands, words, info, cfg, slots) if slots > 0 else []
+    highlights += [cands[i] for i in picked] if picked else cands[:max(slots, 0)]
+    return sorted(highlights, key=lambda h: h.start)
+
+
+def select_with_claude_cli(cands: list[Highlight], words: list[Word], info: dict, cfg: dict,
+                           k: int) -> list[int] | None:
+    """Aus den Score-Kandidaten die besten k per lokalem Claude-CLI waehlen (falls angemeldet)."""
+    import shutil
+
+    exe = shutil.which("claude")
+    if not exe or len(cands) <= k:
+        return None
+    lines = []
+    for i, c in enumerate(cands):
+        text = " ".join(w.text for w in words if c.start <= w.start < c.end)
+        lines.append(f"[{i}] ({c.reason}) {text[:1200]}")
+    prompt = (f"Pick the {k} best moments for TikTok/Shorts clips from this {cfg['topic']} video "
+              f"('{info.get('title', '')}'). Rules: {cfg['topic']} is in the clip, never shows {cfg['topic']} "
+              "negatively, understandable on its own, strong first sentence, no slurs, no gambling.\n\n"
+              + "\n\n".join(lines) + f"\n\nReturn ONLY a JSON list of {k} indices, best first, e.g. [3, 0, 5].")
+    try:
+        res = subprocess.run([exe, "-p", prompt, "--output-format", "json"], capture_output=True, text=True,
+                             timeout=120, stdin=subprocess.DEVNULL)
+        outer = json.loads(res.stdout)
+        if outer.get("is_error"):
+            return None
+        raw = outer.get("result", "")
+        idx = [int(i) for i in json.loads(raw[raw.index("["): raw.rindex("]") + 1])]
+        idx = [i for i in dict.fromkeys(idx) if 0 <= i < len(cands)][:k]
+        print(f"Claude hat Kandidaten {idx} gewaehlt.", flush=True)
+        return idx or None
+    except (subprocess.SubprocessError, ValueError, OSError):
+        return None
+
+
 def snap_to_words(h: Highlight, words: list[Word], cfg: dict, duration: float) -> Highlight:
     """Grenzen auf Wortgrenzen legen und Laenge begrenzen."""
     starts = [w.start for w in words if w.start >= h.start - 1.5]
@@ -315,7 +548,7 @@ def snap_to_words(h: Highlight, words: list[Word], cfg: dict, duration: float) -
     end = min((ends[-1] if ends else end) + 0.3, duration)
     if end - start < cfg["min_clip_seconds"]:
         end = min(start + cfg["min_clip_seconds"], duration)
-    return Highlight(start, end, h.title, h.hook, h.description)
+    return replace(h, start=start, end=end)
 
 
 CAPTION_PROMPT = """You write TikTok/YouTube Shorts captions for an official {topic} clipping campaign.
@@ -329,6 +562,10 @@ Return ONLY a JSON object with these keys:
 - "description": 1-2 English sentences, then "{tags} #trading #daytrading"
 Rules: no clickbait lies, never show {topic} in a negative light, no claims about profits
 or earnings that are not said in the transcript, no financial advice."""
+
+
+def strip_hashtags(s: str) -> str:
+    return re.sub(r"(\s*#\w+)+\s*$", "", s).strip()
 
 
 def captions_with_claude_cli(text: str, info: dict, cfg: dict) -> dict | None:
@@ -446,11 +683,22 @@ def process(url: str, vid: str, cfg: dict) -> list[Path]:
     work = ROOT / cfg["work_dir"]
     section = None
     max_minutes = cfg["max_video_minutes"]
-    if is_kick(url):  # Kick-VODs sind lange Streams: nur einen Ausschnitt laden und transkribieren
-        max_minutes = cfg["kick_max_video_minutes"]
-        if cfg.get("kick_section_minutes"):
-            s0 = float(cfg.get("kick_section_start_minutes") or 0) * 60
-            section = (s0, s0 + float(cfg["kick_section_minutes"]) * 60)
+    # alte kick_*-Schluessel aus frueheren config.yaml weiter beachten
+    long_max = cfg.get("kick_max_video_minutes") or cfg["long_video_max_minutes"]
+    sec_start = cfg.get("kick_section_start_minutes", cfg["long_video_section_start_minutes"])
+    sec_len = cfg.get("kick_section_minutes", cfg["long_video_section_minutes"])
+    long_video = is_kick(url)  # Kick-VODs sind immer lange Streams
+    if not long_video:
+        try:
+            dur = float(capture([*ytdlp(), "--print", "duration", "--skip-download", url]).strip().splitlines()[-1])
+            long_video = dur > max_minutes * 60
+        except (RuntimeError, ValueError, IndexError):
+            pass  # Dauer unbekannt (z. B. Livestream): der Filter beim Download entscheidet
+    if long_video:  # nur einen Ausschnitt laden und transkribieren
+        max_minutes = long_max
+        if sec_len:
+            s0 = float(sec_start or 0) * 60
+            section = (s0, s0 + float(sec_len) * 60)
     video, info = download(url, vid, work, max_minutes, section)
     print(f"Transkribiere: {info.get('title')}", flush=True)
     words = transcribe(video, cfg["whisper_model"], cfg["language"])
@@ -464,19 +712,46 @@ def process(url: str, vid: str, cfg: dict) -> list[Path]:
     if use_api:
         highlights = pick_highlights_claude(transcript_lines(words), info, cfg)
     else:
-        print("Kein ANTHROPIC_API_KEY gesetzt, nutze einfache Heuristik.", flush=True)
-        highlights = pick_highlights_heuristic(words, cfg)
+        print("Kein ANTHROPIC_API_KEY: Highlights per Score (Heatmap, Chat, Lautheit, Sprache).", flush=True)
+        try:
+            highlights = pick_highlights_scored(video, words, info, offset, duration, cfg)
+        except Exception as e:  # Scoring darf den Lauf nie stoppen
+            print(f"Scoring fehlgeschlagen ({e}), nutze einfache Heuristik.", flush=True)
+            highlights = pick_highlights_heuristic(words, cfg)
 
     out_dir = ROOT / cfg["output_dir"] / f"{slug(info.get('title', ''))}-{info['id']}"
     out_dir.mkdir(parents=True, exist_ok=True)
     made, meta = [], []
-    for i, h in enumerate(highlights[: cfg["clips_per_video"]], 1):
+    if use_api:
+        highlights = highlights[: cfg["clips_per_video"]]
+    series_caps: dict[str, dict | None] = {}
+    series_end: dict[str, float] = {}
+    for i, h in enumerate(highlights, 1):
         h = snap_to_words(h, words, cfg, duration)
+        if h.series_id in series_end:  # Teile duerfen sich nicht wiederholen: direkt anschliessen
+            h = replace(h, start=max(h.start, series_end[h.series_id]))
+        if h.series_id:
+            series_end[h.series_id] = h.end
         text = " ".join(w.text for w in words if w.start >= h.start and w.end <= h.end + 0.3)
-        if not use_api:
+        if h.series_id:
+            if h.series_id not in series_caps:  # eine Caption fuer die ganze Storyline
+                span = [x for x in highlights if x.series_id == h.series_id]
+                full = " ".join(w.text for w in words if span[0].start <= w.start < span[-1].end)
+                series_caps[h.series_id] = None if use_api else captions_with_claude_cli(full, info, cfg)
+            cap = series_caps[h.series_id]
+            base = strip_hashtags(cap["title"]) if cap else h.title
+            h.title = f"{base} (Part {h.part}/{h.parts})"
+            h.description = cap["description"] if cap else ""
+            if h.part == 1:  # Teil 1 endet mit Spannung, die anderen starten mit "PART n"
+                h.hook = f"{cap['hook']}..." if cap and cap.get("hook") else f"PART 1/{h.parts}"
+            else:
+                h.hook = f"PART {h.part}"
+        elif not use_api:
             cap = captions_with_claude_cli(text, info, cfg)
             if cap:
                 h.title, h.hook, h.description = cap["title"], cap["hook"], cap["description"]
+            elif h.title == f"{cfg['topic']} Highlight":
+                h.title = f"{cfg['topic']} Highlight #{i}"
         for tag in cfg["hashtags"].split():
             if tag.lower() not in h.title.lower():
                 h.title = f"{h.title} {tag}"
@@ -488,7 +763,8 @@ def process(url: str, vid: str, cfg: dict) -> list[Path]:
         meta.append({"file": out.name, "start": round(h.start, 2), "end": round(h.end, 2),
                      "source_start": round(h.start + offset, 2),
                      "title": h.title, "hook": h.hook, "description": h.description,
-                     "text": text, "source": info.get("webpage_url", url)})
+                     "text": text, "reason": h.reason, "series_id": h.series_id, "part": h.part,
+                     "parts": h.parts, "source": info.get("webpage_url", url)})
     (out_dir / "clips.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     video.unlink(missing_ok=True)
     return made

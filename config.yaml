@@ -4,7 +4,7 @@ hashtags: "#TJR"            # Pflicht-Hashtag der Content-Rewards-Kampagne
 clips_per_video: 3          # wie viele Clips pro Video
 min_clip_seconds: 20
 max_clip_seconds: 60
-latest_per_source: 2        # bei Kanaelen: die neuesten N Videos pruefen
+latest_per_source: 5        # bei Kanaelen: die neuesten N Videos pruefen
 max_video_minutes: 90       # laengere Videos (z. B. Streams) ueberspringen
 whisper_model: small        # tiny / base / small / medium (groesser = genauer, langsamer)
 language: en                # TJR spricht Englisch
@@ -12,3 +12,7 @@ layout: blur                # blur = ganzes Bild + unscharfer Hintergrund, crop 
 caption_words: 3            # Woerter pro Untertitel-Einblendung
 caption_font_size: 72
 claude_model: claude-opus-5-5
+# Highlight-Scoring ohne API-Key (hoeher = wichtiger)
+score_weights: {heatmap: 3, chat: 2, audio: 1.5, speech: 1, excitement: 1}
+series_enabled: true        # lange starke Strecken als Storyline in Teilen (Part 1/3 ...)
+series_max_parts: 3
