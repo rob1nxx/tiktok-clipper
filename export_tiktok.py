@@ -20,6 +20,7 @@ import yaml
 ROOT = Path(__file__).resolve().parent
 TIKTOK_TAGS = "#TJR #trading #daytrading #fyp"
 BLOCKED_DIR = "nicht-posten"
+SUMMARY = "TIKTOK-CAPTIONS.txt"  # Sammeldatei mit allen Captions, neueste oben
 
 
 def strip_tags(s: str) -> str:
@@ -42,6 +43,7 @@ def main() -> int:
     out_dir = out_dir if out_dir.is_absolute() else ROOT / out_dir
 
     written = blocked = 0
+    summary: list[tuple[float, str]] = []
     for meta_file in sorted(out_dir.glob("*/clips.json")):
         meta = json.loads(meta_file.read_text(encoding="utf-8"))
         changed = False
@@ -61,8 +63,16 @@ def main() -> int:
             if src.exists() and not txt.exists():
                 txt.write_text(caption(clip), encoding="utf-8")
                 written += 1
+            if src.exists():
+                summary.append((src.stat().st_mtime,
+                                f"{meta_file.parent.name} / {src.name}\n\n{caption(clip)}"))
         if changed:
             meta_file.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    lines = [f"TikTok-Captions ({len(summary)} Clips, neueste oben). Clip in tiktok.com/upload ziehen, "
+             "Text darunter in die Beschreibung kopieren.\n"]
+    for _, block in sorted(summary, key=lambda x: (-x[0], x[1])):
+        lines += ["=" * 60, block]
+    (out_dir / SUMMARY).write_text("\n".join(lines), encoding="utf-8")
     print(f"TikTok-Captions: {written} neu, {blocked} gesperrte Clips nach '{BLOCKED_DIR}' verschoben.")
     return 0
 
