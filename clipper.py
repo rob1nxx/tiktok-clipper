@@ -129,15 +129,26 @@ def download(url: str, vid: str, work: Path, max_minutes: int,
     work.mkdir(parents=True, exist_ok=True)
     if is_kick(url):
         return download_kick(url, vid, work, max_minutes, section)
-    # Ausschnitte laufen ueber ffmpeg: haengende Verbindungen nach 60 s abbrechen
-    extra = ["--download-sections", f"*{section[0]:.0f}-{section[1]:.0f}",
-             "--downloader-args", "ffmpeg_i:-rw_timeout 60000000"] if section else []
+    # Lange Videos: ganz laden (yt-dlps eigener Downloader ist schnell, --download-sections ueber
+    # ffmpeg wird von YouTube stark gedrosselt), in 720p, und den Ausschnitt danach lokal schneiden.
+    height = 720 if section else 1080
+    name = f"{vid}.full" if section else vid
     run([
-        *ytdlp(), "-f", "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080]/b",
-        "--merge-output-format", "mp4", *extra,
+        *ytdlp(), "-f", f"bv*[height<={height}][ext=mp4]+ba[ext=m4a]/b[height<={height}]/b",
+        "--merge-output-format", "mp4",
         "--match-filter", f"duration < {max_minutes * 60} & !is_live",
-        "--write-info-json", "-o", str(work / f"{vid}.%(ext)s"), url,
+        "--write-info-json", "-o", str(work / f"{name}.%(ext)s"), url,
     ], timeout=45 * 60)  # nie laenger als 45 Minuten an einem Download haengen
+    if section:
+        full = work / f"{vid}.full.mp4"
+        if full.exists():
+            # -ss/-to vor -i: Zeiten beziehen sich auf das ganze Video
+            run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{section[0]:.0f}", "-to", f"{section[1]:.0f}",
+                 "-i", str(full), "-c", "copy", "-avoid_negative_ts", "make_zero", str(work / f"{vid}.mp4")])
+            full.unlink()
+        fi = work / f"{vid}.full.info.json"
+        if fi.exists():
+            fi.replace(work / f"{vid}.info.json")
     info_file = work / f"{vid}.info.json"
     if not info_file.exists():
         raise RuntimeError("Video wurde gefiltert (zu lang oder Livestream).")
