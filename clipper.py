@@ -48,6 +48,7 @@ def load_config(path: Path) -> dict:
         "score_weights": None,       # Gewichte fuers Highlight-Scoring, siehe DEFAULT_WEIGHTS
         "series_enabled": True,      # lange starke Strecken als mehrteilige Storyline schneiden
         "series_max_parts": 3,
+        "skip_title_words": [],      # Videos mit diesen Woertern im Titel nicht clippen
         "whisper_model": "small",
         "language": None,
         "layout": "blur",
@@ -107,6 +108,12 @@ def expand_sources(sources: list[str], latest: int) -> list[str]:
         # yt-dlp haengt bei Kick "#__youtubedl_smuggle=..." an, das brauchen wir nicht
         urls += [u.strip().split("#")[0] for u in out.splitlines() if u.strip()]
     return urls
+
+
+def is_gambling(title: str, cfg: dict) -> bool:
+    words = cfg.get("skip_title_words") or []
+    t = title.lower()
+    return any(w.lower() in t for w in words)
 
 
 def is_kick(url: str) -> bool:
@@ -699,6 +706,12 @@ def process(url: str, vid: str, cfg: dict) -> list[Path]:
     sec_start = cfg.get("kick_section_start_minutes", cfg["long_video_section_start_minutes"])
     sec_len = cfg.get("kick_section_minutes", cfg["long_video_section_minutes"])
     long_video = is_kick(url)  # Kick-VODs sind immer lange Streams
+    try:  # Gluecksspiel-Streams gar nicht erst laden (passen nicht zur Kampagne)
+        title = capture([*ytdlp(), "--print", "title", "--skip-download", url]).strip().splitlines()[-1]
+    except (RuntimeError, IndexError):
+        title = ""
+    if is_gambling(title, cfg):
+        raise RuntimeError(f"Uebersprungen (Gluecksspiel): {title}")
     if not long_video:
         try:
             dur = float(capture([*ytdlp(), "--print", "duration", "--skip-download", url]).strip().splitlines()[-1])
