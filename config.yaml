@@ -19,3 +19,4 @@ series_max_parts: 3
 series_per_video: 2         # bis zu 2 Storylines pro Video, um die gehyptesten Stellen herum
 # Videos mit diesen Woertern im Titel werden nicht geclippt (Kampagnenregeln)
 skip_title_words: [stake, gambling, gamble, casino, slots, blackjack, roulette, "1000x", plinko]
+youtube_privacy: private      # public = Shorts gehen direkt live (dann binnen 30 Min. bei Content Rewards einreichen)

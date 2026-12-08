@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fertige Clips als PRIVATE YouTube-Shorts hochladen.
+"""Fertige Clips als YouTube-Shorts hochladen (privat oder oeffentlich, youtube_privacy in config.yaml).
 
 Einmalige Einrichtung: siehe README, Abschnitt "YouTube-Upload".
   - client_secret.json (OAuth-Client vom Typ "Desktop-App") neben dieses Skript legen
@@ -8,7 +8,8 @@ Einmalige Einrichtung: siehe README, Abschnitt "YouTube-Upload".
 Nutzung:
   python upload_youtube.py            # alle noch nicht hochgeladenen Clips
   python upload_youtube.py --limit 3  # hoechstens 3 Clips
-Die Videos sind privat. Du pruefst sie im YouTube Studio und stellst sie selbst auf oeffentlich.
+Standard ist privat (im YouTube Studio pruefen und selbst freischalten). Mit youtube_privacy: public
+gehen sie direkt live: dann die Links innerhalb von 30 Minuten bei Content Rewards einreichen.
 """
 from __future__ import annotations
 
@@ -65,6 +66,9 @@ def main() -> int:
     out_dir = Path(cfg.get("output_dir", "output"))
     out_dir = out_dir if out_dir.is_absolute() else ROOT / out_dir
     hashtags = cfg.get("hashtags", "")
+    privacy = cfg.get("youtube_privacy", "private")
+    if privacy not in ("private", "public", "unlisted"):
+        privacy = "private"
     done: dict = json.loads(STATE.read_text()) if STATE.exists() else {}
     # Clips koennen in Unterordner (gepostet/) wandern: per "Videoordner/Dateiname" vergleichen
     done_keys = {clip_key(Path(k)) for k in done}
@@ -110,7 +114,7 @@ def main() -> int:
                 "tags": [t.lstrip("#") for t in hashtags.split()],
                 "categoryId": "22",
             },
-            "status": {"privacyStatus": "private", "selfDeclaredMadeForKids": False},
+            "status": {"privacyStatus": privacy, "selfDeclaredMadeForKids": False},
         }
         try:
             req = yt.videos().insert(part="snippet,status", body=body,
@@ -128,7 +132,7 @@ def main() -> int:
         done[str(path)] = url
         done_keys.add(clip_key(path))
         STATE.write_text(json.dumps(done, indent=2))
-        print(f"Hochgeladen (privat): {path.name} -> {url}", flush=True)
+        print(f"Hochgeladen ({privacy}): {path.name} -> {url}", flush=True)
     return 0
 
 
