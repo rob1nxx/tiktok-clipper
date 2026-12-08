@@ -7,7 +7,9 @@ den Unterordner "nicht-posten" verschoben, damit sie nicht versehentlich geposte
 
 Schon auf TikTok gepostet? Clip im Finder in den Unterordner "gepostet" seines
 Videoordners ziehen. Beim naechsten Lauf wird er als gepostet markiert und steht nicht
-mehr in der Sammeldatei TIKTOK-CAPTIONS.txt (die nur ungepostete Clips listet, neueste oben).
+mehr in der Sammeldatei TIKTOK-CAPTIONS.txt. Die Sammeldatei ist ein Posting-Plan: hoechstens
+3 Clips pro Tag zu festen Uhrzeiten (tiktok_post_times in config.yaml), gehypteste zuerst,
+Serien-Teile nacheinander am selben Tag. Viele Clips auf einmal stuft TikTok als Spam ein.
 
 Nutzung:
   python export_tiktok.py
@@ -17,7 +19,7 @@ from __future__ import annotations
 import json
 import re
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import yaml
@@ -27,7 +29,9 @@ TIKTOK_TAGS = "#TJR #trading #daytrading #fyp"
 BLOCKED_DIR = "nicht-posten"
 POSTED_DIR = "gepostet"  # hierhin zieht Robin Clips, die schon auf TikTok sind
 HYPE_MARK = 60  # ab diesem Hype-Wert (0-100) wird ein Clip in der Sammeldatei markiert
-SUMMARY = "TIKTOK-CAPTIONS.txt"  # Sammeldatei mit allen Captions, neueste oben
+SUMMARY = "TIKTOK-CAPTIONS.txt"  # Sammeldatei: Posting-Plan mit Captions
+POST_TIMES = ["12:00", "17:00", "21:00"]  # Standard-Uhrzeiten, ueberschreibbar per tiktok_post_times
+WEEKDAYS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
 
 
 def strip_tags(s: str) -> str:
@@ -40,8 +44,22 @@ def caption(clip: dict) -> str:
     desc = strip_tags(clip.get("description", ""))
     if desc:
         parts += ["", desc]
+    if clip.get("series_id") and clip.get("part", 0) < clip.get("parts", 0):
+        parts += ["", f"Part {clip['part'] + 1} drops later today, follow so you don't miss it"]
     parts += ["", TIKTOK_TAGS]
     return "\n".join(parts) + "\n"
+
+
+def slots(times: list[str], start: datetime):
+    """Endlose Folge der naechsten Posting-Zeitpunkte ab jetzt."""
+    day = start.replace(hour=0, minute=0, second=0, microsecond=0)
+    while True:
+        for t in sorted(times):
+            h, m = (int(x) for x in t.split(":"))
+            slot = day.replace(hour=h, minute=m)
+            if slot > start:
+                yield slot
+        day += timedelta(days=1)
 
 
 def main() -> int:
@@ -50,7 +68,13 @@ def main() -> int:
     out_dir = out_dir if out_dir.is_absolute() else ROOT / out_dir
 
     written = blocked = posted = 0
-    summary: list[tuple[float, str, str]] = []
+    summary: list[dict] = []
+    # versehentlich mit verschobene clips.json zurueckholen (sonst findet der Upload die Clips nicht)
+    for stray in out_dir.glob(f"*/{POSTED_DIR}/clips.json"):
+        home = stray.parent.parent / "clips.json"
+        if not home.exists():
+            stray.replace(home)
+            print(f"clips.json in {home.parent.name} zurueckgelegt (nur .mp4/.txt verschieben).")
     for meta_file in sorted(out_dir.glob("*/clips.json")):
         meta = json.loads(meta_file.read_text(encoding="utf-8"))
         changed = False
@@ -87,21 +111,44 @@ def main() -> int:
                 if clip.get("series_id"):
                     tags.append(f"SERIE Part {clip.get('part')}/{clip.get('parts')}, in Reihenfolge posten")
                 head = f"[{' | '.join(tags)}] " if tags else ""
-                summary.append((src.stat().st_mtime, f"{meta_file.parent.name}/{src.name}",
-                                f"{head}{meta_file.parent.name} / {src.name}\n\n{caption(clip)}"))
+                summary.append({"group": f"{meta_file.parent.name}/{clip.get('series_id') or src.name}",
+                                "key": f"{meta_file.parent.name}/{src.name}", "part": clip.get("part", 0),
+                                "hype": clip.get("hype", 0), "mtime": src.stat().st_mtime,
+                                "block": f"{head}{meta_file.parent.name} / {src.name}\n\n{caption(clip)}"})
         if changed:
             meta_file.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
-    lines = [f"TikTok-Captions: {len(summary)} noch nicht gepostete Clips, neueste oben.",
+    # Gruppen (Serie = eine Gruppe) nach Hype, dann neueste zuerst; Teile in Reihenfolge
+    groups: dict[str, list[dict]] = {}
+    for item in summary:
+        groups.setdefault(item["group"], []).append(item)
+    order = sorted(groups.values(), key=lambda g: (-max(i["hype"] for i in g), -max(i["mtime"] for i in g)))
+    times = cfg.get("tiktok_post_times") or POST_TIMES
+    per_day = len(times)
+    lines = [f"TikTok-Posting-Plan: {len(summary)} noch nicht gepostete Clips, hoechstens {per_day} pro Tag.",
+             "Nicht alle auf einmal posten: TikTok zeigt pro Schwung nur die ersten paar Videos.",
+             "Am einfachsten alle beim Hochladen mit 'Zeitplan' auf die angegebene Uhrzeit einplanen.",
              "Clip in tiktok.com/upload ziehen, Text darunter in die Beschreibung kopieren.",
-             f"Danach den Clip in den Unterordner '{POSTED_DIR}' seines Ordners ziehen.\n"]
-    day = None
-    # neueste Tage oben; innerhalb eines Tages nach Ordner und Dateiname, damit Part 1 vor Part 2 steht
-    for mtime, _, block in sorted(summary, key=lambda x: (-datetime.fromtimestamp(x[0]).toordinal(), x[1])):
-        d = datetime.fromtimestamp(mtime).strftime("%d.%m.%Y")
-        if d != day:
-            lines += ["", f"######## NEU AM {d} ########", ""]
-            day = d
-        lines += ["=" * 60, block]
+             f"Danach nur die .mp4 und .txt in den Unterordner '{POSTED_DIR}' seines Ordners ziehen.",
+             "In der ersten Stunde nach dem Posten auf Kommentare antworten.\n"]
+    gen, day = slots(times, datetime.now()), None
+    for g in order:
+        g.sort(key=lambda i: (i["part"], i["key"]))
+        for item in g:
+            slot = next(gen)
+            # eine Serie nicht ueber Mitternacht reissen: lieber am naechsten Tag komplett
+            if item is g[0] and len(g) > 1:
+                while True:
+                    probe = [slot]
+                    tmp = slots(times, slot)
+                    probe += [next(tmp) for _ in range(len(g) - 1)]
+                    if probe[-1].date() == slot.date() or len(g) > per_day:
+                        break
+                    slot = next(gen)
+            d = f"{WEEKDAYS[slot.weekday()]} {slot:%d.%m.}"
+            if d != day:
+                lines += ["", f"######## POSTEN AM {d} ########", ""]
+                day = d
+            lines += ["=" * 60, f"UM {slot:%H:%M} UHR", item["block"]]
     (out_dir / SUMMARY).write_text("\n".join(lines), encoding="utf-8")
     print(f"TikTok-Captions: {written} neu, {posted} als gepostet markiert, {blocked} gesperrte Clips nach '{BLOCKED_DIR}' verschoben.")
     return 0

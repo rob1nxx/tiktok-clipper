@@ -598,7 +598,8 @@ Source video title: {source_title}
 Return ONLY a JSON object with these keys:
 - "title": catchy English title, max 90 characters, must end with "{tags} #Shorts"
 - "hook": text overlay for the first 3 seconds, max 6 English words
-- "description": 1-2 English sentences, then "{tags} #trading #daytrading"
+- "description": 1-2 English sentences that end with a short, direct question to the viewer that
+  invites comments (e.g. "Would you have sold here?"), then "{tags} #trading #daytrading"
 Rules: no clickbait lies, never show {topic} in a negative light, no claims about profits
 or earnings that are not said in the transcript, no financial advice."""
 
